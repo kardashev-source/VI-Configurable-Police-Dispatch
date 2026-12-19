@@ -1,6 +1,6 @@
-# Police Response Time — VISE global cooldown port 0.7.0
+# Configurable Police Dispatch
 
-A VISE plugin for GTA build `1.0.2.1` that applies one shared cooldown to police service dispatches.
+A VISE plugin for GTA build `1.0.2.1` that adds a delay to police service dispatches/police response time.
 
 ## Behaviour
 
