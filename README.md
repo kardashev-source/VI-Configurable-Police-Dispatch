@@ -1,6 +1,6 @@
-# Police Response Time — VISE initial response delay port 0.8.0
+# Configurable Police Dispatch
 
-A VISE plugin for GTA build `1.0.2.1` that delays the initial police response during each wanted period, then returns dispatch behaviour to vanilla.
+A VISE plugin for GTA build `1.0.2.1` that adds a delay to the initial police response. Now you can slow down the cops response. Applies to all incidents/crimes.
 
 ## Behaviour
 
@@ -16,8 +16,6 @@ A VISE plugin for GTA build `1.0.2.1` that delays the initial police response du
 - Left/Down: -1 second; Right/Up: +1 second; Page Up/Page Down: -/+10 seconds.
 - Saves `response_delay_seconds` in `police_response_time.ini` beside the `.asi`.
 
-**Important testing note:** the plugin polls the local player's wanted level through the VISE native API. Police service-spawn calls are held during the initial delay; after it expires, all police dispatches are allowed for the remainder of that wanted period. The source package has not been compiled or tested in-game in this environment.
-
 ## Build
 
 ```powershell
@@ -31,3 +29,7 @@ Get-ChildItem "$proj\build" -Filter police_response_time.asi -Recurse
 ```
 
 Copy `police_response_time.asi` into `bin\vise\plugins`, replacing the previous version. Keep a backup of the old file.
+
+## Install
+
+Place `police_response_time.asi` into your .asi scripts folder. It might be bin/plugins or bin/vise/plugins. VISE is required.
