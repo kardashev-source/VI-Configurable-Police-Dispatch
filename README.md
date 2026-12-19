@@ -28,3 +28,6 @@ Get-ChildItem "$proj\\\\build" -Filter police\\\_response\\\_time.asi -Recurse
 
 Copy `police\\\_response\\\_time.asi` into `bin\\\\vise\\\\plugins`, replacing the previous version. Keep a backup of the old file.
 
+## Install
+
+Put police_response_time.asi into the folder with all your asi plugins. It might be bin/plugins or bin/vise/plugins. VISE is required.
