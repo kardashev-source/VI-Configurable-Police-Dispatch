@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <vise.hpp>
 #include <vise_natives.hpp>
+#include <vise_game.hpp>
 
 #include <array>
 #include <algorithm>
@@ -33,14 +34,18 @@ vise::Host g_host(nullptr);
 vise_handle_t g_hud{};
 vise_handle_t g_key{};
 vise_handle_t g_hook{};
+vise_handle_t g_tick{};
 bool g_hook_live{};
 SpawnResourcesFn* g_orig_spawn_resources{};
 
 std::atomic<bool> g_enabled{true};
 std::atomic<bool> g_menu_open{false};
 std::atomic<std::uint32_t> g_response_delay_seconds{DEFAULT_RESPONSE_DELAY_SECONDS};
-// One timestamp for the entire police dispatch system. No incident IDs or per-crime state.
+// One initial-response timer per wanted period. Once released, vanilla dispatch runs
+// unrestricted until the player's wanted level returns to zero.
 std::atomic<std::uint64_t> g_cooldown_started{0};
+std::atomic<bool> g_wanted_active{false};
+std::atomic<bool> g_cooldown_released{false};
 std::atomic<std::uint32_t> g_blocked{0};
 std::atomic<std::uint32_t> g_spawn_hook_hits{0};
 
@@ -90,18 +95,17 @@ T read_at(const void* base, std::size_t offset) noexcept {
     return value;
 }
 
-// Returns true while the global cooldown is active. The first police dispatch
-// attempt starts it. Once it expires, exactly one attempt is allowed and that
-// successful attempt starts the next global cooldown. Other attempts are held.
-bool global_cooldown_active() noexcept {
-    if (!g_enabled.load(std::memory_order_relaxed)) return false;
+// Delay all police dispatches only during the initial-response window. Once
+// that window expires, vanilla dispatch runs unrestricted for this wanted period.
+bool should_delay_initial_response() noexcept {
+    if (!g_enabled.load(std::memory_order_relaxed) ||
+        !g_wanted_active.load(std::memory_order_acquire) ||
+        g_cooldown_released.load(std::memory_order_acquire))
+        return false;
 
-    const auto delay_ms = static_cast<std::uint64_t>(
-        g_response_delay_seconds.load(std::memory_order_acquire)) * 1000u;
-    const auto now = GetTickCount64();
     auto started = g_cooldown_started.load(std::memory_order_acquire);
-
     if (started == 0) {
+        const auto now = GetTickCount64();
         std::uint64_t empty = 0;
         if (g_cooldown_started.compare_exchange_strong(empty, now,
                 std::memory_order_acq_rel, std::memory_order_acquire)) {
@@ -111,26 +115,48 @@ bool global_cooldown_active() noexcept {
         started = empty;
     }
 
-    if (now - started < delay_ms) {
+    const auto delay_ms = static_cast<std::uint64_t>(
+        g_response_delay_seconds.load(std::memory_order_acquire)) * 1000u;
+    if (GetTickCount64() - started < delay_ms) {
         g_blocked.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
 
-    // Cooldown elapsed: allow this one dispatch and immediately begin the next cooldown.
-    if (g_cooldown_started.compare_exchange_strong(started, now,
-            std::memory_order_acq_rel, std::memory_order_acquire))
-        return false;
+    // Permanently release dispatch for the remainder of this wanted period.
+    g_cooldown_released.store(true, std::memory_order_release);
+    return false;
+}
 
-    // Another thread won the race and has begun a new cooldown.
-    g_blocked.fetch_add(1, std::memory_order_relaxed);
-    return true;
+void VISE_CALL on_tick(void*, double) {
+    // Distinguish a failed native call from a genuine zero wanted level, so a
+    // transient player lookup failure cannot reset the response timer.
+    vise::game::NativeInvoker inv(g_host);
+    vise::game::Player player(inv, 0);
+    const auto ped = player.ped_handle();
+    if (!ped.valid()) return;
+
+    const auto wanted = inv.try_call<std::int32_t>(
+        vise::natives::PLAYER::GET_PLAYER_WANTED_LEVEL, ped);
+    if (!wanted.has_value()) return;
+
+    if (*wanted > 0) {
+        if (!g_wanted_active.load(std::memory_order_acquire)) {
+            g_cooldown_started.store(GetTickCount64(), std::memory_order_release);
+            g_cooldown_released.store(false, std::memory_order_release);
+            g_wanted_active.store(true, std::memory_order_release);
+        }
+    } else {
+        g_wanted_active.store(false, std::memory_order_release);
+        g_cooldown_started.store(0, std::memory_order_release);
+        g_cooldown_released.store(false, std::memory_order_release);
+    }
 }
 
 void detour_spawn_resources(void* service, void* incident, void* orders) {
     g_spawn_hook_hits.fetch_add(1, std::memory_order_relaxed);
     if (service) {
         const auto type = read_at<std::int32_t>(service, SERVICE_DISPATCH_TYPE_OFF);
-        if (is_police_dispatch_type(type) && global_cooldown_active()) return;
+        if (is_police_dispatch_type(type) && should_delay_initial_response()) return;
     }
     if (g_orig_spawn_resources) (*g_orig_spawn_resources)(service, incident, orders);
 }
@@ -166,7 +192,7 @@ void VISE_CALL on_hud(void*, const vise_draw_api_v1* draw) {
         draw->draw_text(draw->ctx, tx, ty, {value.data(), value.size()}, scale, r, g, b, 1.0f, VISE_TEXT_ALIGN_LEFT);
     };
     text(x + 30.0f, y + 10.0f, "POLICE RESPONSE TIME", 1.05f, 1, 1, 1);
-    text(x + 30.0f, y + 82.0f, "Global police dispatch cooldown", 0.92f, 0.88f, 0.90f, 0.94f);
+    text(x + 30.0f, y + 82.0f, "Initial police response delay", 0.92f, 0.88f, 0.90f, 0.94f);
     const auto seconds = g_response_delay_seconds.load(std::memory_order_acquire);
     text(x + 30.0f, y + 140.0f, std::to_string(seconds) + " seconds", 1.40f, 0.45f, 0.88f, 1.0f);
     text(x + 30.0f, y + 218.0f, "LEFT / DOWN: -1 second", 0.82f, 0.82f, 0.84f, 0.88f);
@@ -175,11 +201,12 @@ void VISE_CALL on_hud(void*, const vise_draw_api_v1* draw) {
     text(x + 30.0f, y + 310.0f, "F7: close menu", 0.82f, 0.82f, 0.84f, 0.88f);
     text(x + 30.0f, y + 390.0f, "Dispatch attempts held: " + std::to_string(g_blocked.load(std::memory_order_relaxed)), 0.90f, 0.84f, 0.87f, 0.90f);
     text(x + 30.0f, y + 438.0f, "Spawn hook calls: " + std::to_string(g_spawn_hook_hits.load(std::memory_order_relaxed)), 0.90f, 0.84f, 0.87f, 0.90f);
-    text(x + 30.0f, y + 500.0f, "One shared timer for all police dispatches. Fire and ambulance are unaffected.", 0.76f, 0.82f, 0.84f, 0.88f);
+    text(x + 30.0f, y + 500.0f, "Delays first response per wanted period; later dispatches are vanilla.", 0.76f, 0.82f, 0.84f, 0.88f);
 }
 
 void unregister_all() noexcept {
     g_enabled.store(false, std::memory_order_release);
+    if (g_tick.id != 0) { g_host.unregister_tick(g_tick); g_tick = {}; }
     if (g_hud.id != 0) { g_host.unregister_hud(g_hud); g_hud = {}; }
     if (g_key.id != 0) { g_host.unregister_key(g_key); g_key = {}; }
     if (g_hook_live) {
@@ -194,7 +221,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     vise::Host api(host);
     if (const auto status = api.check(); status != VISE_OK) return status;
     if (!api.has_capability("hooks") || !api.has_capability("overlay_draw") ||
-        !api.has_capability("keyboard"))
+        !api.has_capability("keyboard") || !api.has_natives())
         return VISE_ERR_NOT_SUPPORTED;
 
     vise_target_image_info_v1 image{};
@@ -202,7 +229,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     if (api.target_image(&image) != VISE_OK || !image.base_address) return VISE_ERR_NOT_SUPPORTED;
     if (vise::view(image.build) != "1.0.2.1") return VISE_ERR_NOT_SUPPORTED;
 
-    if (const auto status = vise::fill_info(info, "Police Response Time (VISE port)", "0.7.0", "community VISE port"); status != VISE_OK)
+    if (const auto status = vise::fill_info(info, "Police Response Time (VISE port)", "0.8.0", "community VISE port"); status != VISE_OK)
         return status;
 
     g_host = api;
@@ -219,6 +246,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     auto status = install(RVA_SPAWN_NEW_RESOURCES, &detour_spawn_resources,
                           &g_orig_spawn_resources, EXPECT_SPAWN_RES);
     if (status == VISE_OK) g_hook_live = true;
+    if (status == VISE_OK) status = g_host.register_tick(on_tick, nullptr, &g_tick);
     if (status == VISE_OK) status = g_host.register_hud(on_hud, nullptr, &g_hud);
     if (status == VISE_OK) status = g_host.register_key(on_key, nullptr, &g_key);
     if (status != VISE_OK) {
@@ -228,7 +256,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     }
 
     g_enabled.store(true, std::memory_order_release);
-    g_host.log(VISE_LOG_INFO, "Police Response Time 0.7.0: global police cooldown installed; F7 opens settings.");
+    g_host.log(VISE_LOG_INFO, "Police Response Time 0.8.0: initial response delay installed; F7 opens settings.");
     return VISE_OK;
 }
 
