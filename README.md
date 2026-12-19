@@ -2,6 +2,8 @@
 
 A VISE plugin for GTA build `1.0.2.1` that adds a delay to the initial police response. Now you can slow down the cops response. Applies to all incidents/crimes.
 
+[Video preview here]((https://www.youtube.com/watch?v=coeah2vrH4I)
+
 ## Behaviour
 
 - Default cooldown: 30 seconds.
