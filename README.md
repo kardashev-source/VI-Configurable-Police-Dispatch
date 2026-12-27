@@ -6,7 +6,7 @@ incidents and crimes.
 
 [Video preview](https://www.youtube.com/watch?v=zvKkI-RyCbM)
 
-## Behaviour
+## Dispatch Behaviour
 
 -   Default initial response delay: 30 seconds.
 -   Adjustable in-game from 1--500 seconds.
